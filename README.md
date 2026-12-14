@@ -500,7 +500,7 @@ apply at once, without a reload.
 | --- | --- | --- |
 | Idle disconnect delay | 30 s | Disconnect this long after the last command, which frees the Bluetooth slot and lets the Surplife app connect. `0` stays connected and polls every 15 seconds. |
 | Idle poll interval | 5 min | While disconnected, reconnect this often to read the light's state, so changes from the app, a remote or a power cut show up. `0` turns it off. |
-| Strip color order | RGB (normal) | For a strip whose controller drives the channels in the wrong order, so red comes out green. Pick the pair that is swapped and colors come out right, including presets, animations and saved app scenes. Strips only. |
+| Strip color order | RGB (normal) | For a light whose controller drives the channels in the wrong order, so red comes out green. Pick the pair that is swapped and colors come out right, on every codec and including presets, animations and saved app scenes. Not offered for curtains, which have their own color gains below. |
 | Controller side, Upside down, color gains, gamma | — | Curtains only, see [Curtain lights](#curtain-lights). |
 
 The trade-off: the first command after an idle disconnect has to reconnect first, which takes

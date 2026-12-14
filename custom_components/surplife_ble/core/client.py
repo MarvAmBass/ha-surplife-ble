@@ -144,8 +144,8 @@ class LightClient:
         self._curtain_percent: int | None = None
         # Color calibration for curtain colors and uploads (identity: no change).
         self.curtain_calibration: ColorCalibration = IDENTITY
-        # The strip's channel swap, for strings wired GRB (or with green/blue or
-        # red/blue swapped) whose controller assumes RGB. Per lamp, like the
+        # The light's channel swap, for lights wired GRB (or with green/blue or
+        # red/blue swapped) whose controller assumes RGB. Per light, like the
         # curtain calibration above.
         self.color_swap: str = NO_COLOR_SWAP
         # Called with every complete notification packet, so a caller can pick up
@@ -1093,6 +1093,7 @@ class LightClient:
                 round(green * scale),
                 round(blue * scale),
                 nine_byte=resolution.codec == "classic-9byte",
+                swap=self.color_swap,
             )
             await self._send_inner(payload, probe.transport, note="set rgb")
         elif resolution.codec == CURTAIN_C2_CODEC:
@@ -1134,11 +1135,14 @@ class LightClient:
                 raise RuntimeError("E1 22 is only enabled for a matching extended candidate")
             scale = brightness / 100
             payload = experimental_e122_fill(
-                round(red * scale), round(green * scale), round(blue * scale)
+                round(red * scale),
+                round(green * scale),
+                round(blue * scale),
+                swap=self.color_swap,
             )
             await self._send_inner(payload, probe.transport, note="set rgb")
         else:
-            payload = extended_e0_rgb(red, green, blue, brightness)
+            payload = extended_e0_rgb(red, green, blue, brightness, self.color_swap)
             await self._send_inner(payload, probe.transport, note="set rgb")
         self.state = LightState(
             power=True,

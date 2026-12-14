@@ -416,7 +416,8 @@ class SurplifeBleOptionsFlow(OptionsFlow):
         }
         if not curtain:
             # Curtains build their color a different way (see core/curtain_c2.py) and
-            # have their own per-channel calibration below, so the swap is for strips.
+            # have their own per-channel calibration below. Every other light takes
+            # the swap, whatever codec it speaks.
             schema[
                 vol.Required(
                     CONF_COLOR_SWAP,

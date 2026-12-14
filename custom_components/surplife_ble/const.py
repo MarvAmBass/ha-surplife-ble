@@ -27,7 +27,7 @@ DEFAULT_IDLE_POLL_INTERVAL = 5
 MIN_IDLE_POLL_INTERVAL = 0
 MAX_IDLE_POLL_INTERVAL = 1440
 
-# Option of the config entry: the strip's channel swap, for strings wired GRB (or with
+# Option of the config entry: the light's channel swap, for lights wired GRB (or with
 # green/blue or red/blue swapped) whose controller assumes RGB. See core/protocol.py.
 CONF_COLOR_SWAP = "color_swap"
 DEFAULT_COLOR_SWAP = "none"
