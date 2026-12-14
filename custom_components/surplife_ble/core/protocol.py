@@ -55,8 +55,9 @@ IOTBT_KNOWN_MODES = (
     IOTBT_PLAYLIST_MODE,
 )
 # Byte 5 (led_version) values verified to use the 27-byte DX23012 EA 81 layout:
-# 0x09 (DX23012 floor lamp, product 170) and 0x07 (Bethlehem star, product 2).
-IOTBT_STATE_LED_VERSIONS = (0x07, 0x09)
+# 0x09 (DX23012 floor lamp, product 170), 0x07 (Bethlehem star, product 2) and
+# 0x0A (Idena 30521 / DUL100LRGBRCT 100 LED RGB string, product 170).
+IOTBT_STATE_LED_VERSIONS = (0x07, 0x09, 0x0A)
 IOTBT_POS_SUB_MODE = 8
 IOTBT_ANIMATION_MODELS = range(1, 103)
 
