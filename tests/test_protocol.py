@@ -686,3 +686,53 @@ def test_iotbt_led_version_7_unknown_mode_stays_locked() -> None:
     classified = classify_packet(bytes(packet))
     assert classified is not None
     assert classified[0].codec == "unresolved-ea81"
+
+
+# Captured from IOTBTB77, an Idena 30521 (DUL100LRGBRCT) 100 LED RGB string sold in
+# Germany and driven by the Surplife app. Product 170, firmware 0x5B, led_version 0x0A.
+# The lamp was in white mode with a sub-mode the integration does not know (0x78), so
+# the frame carries no usable color.
+IOTBT_LED_V10_STRING = bytes.fromhex("ea810100aa0a23257850f00064640000010064ffffffff02000000")
+
+
+def test_iotbt_led_version_10_string_classification_and_state() -> None:
+    classified = classify_packet(IOTBT_LED_V10_STRING)
+    assert classified is not None
+    resolution, _inner, _framing = classified
+    assert resolution.codec == "iotbt-ea81"
+    assert resolution.product_id == 170
+    assert {"rgb", "brightness", "power", "segments"}.issubset(resolution.capabilities)
+
+    state = parse_state(IOTBT_LED_V10_STRING)
+    assert state is not None
+    assert state.power is True
+    assert state.brightness == 255
+    assert state.white == 0
+    assert state.product_id == 170
+    # The string has 100 LEDs, which is what the frame reports: the layout is the
+    # verified DX23012 one, only the led_version byte differs.
+    assert state.led_count == 100
+    # Unknown white sub-mode, so the color is reported as unknown rather than guessed.
+    assert state.rgb is None
+    assert state.segment_mode == "unknown"
+
+
+def test_led_version_10_still_needs_a_plausible_frame_on_unknown_products() -> None:
+    """Widening the version gate must not let every 0x0A frame through.
+
+    A product that is not a registered symphony lamp still has to show a known mode
+    byte and in-range color values.
+    """
+    locked = bytearray(IOTBT_LED_V10_STRING)
+    locked[4] = 0x0B  # an unregistered product
+    locked[7] = 0x61  # and a mode byte the integration does not know
+    classified = classify_packet(bytes(locked))
+    assert classified is not None
+    assert classified[0].codec == "unresolved-ea81"
+
+    # The same unregistered product is accepted once the frame is plausible.
+    plausible = bytearray(IOTBT_LED_V10_STRING)
+    plausible[4] = 0x0B
+    classified = classify_packet(bytes(plausible))
+    assert classified is not None
+    assert classified[0].codec == "iotbt-ea81"
