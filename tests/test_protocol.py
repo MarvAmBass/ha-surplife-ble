@@ -17,11 +17,15 @@ from custom_components.surplife_ble.core.protocol import (
     iotbt_3b_white,
     iotbt_e0_rgb,
     iotbt_e0_white,
+    iotbt_e1_animation,
+    iotbt_e1_pixels,
     iotbt_e1_segment_rgb,
+    iotbt_e1_segments,
     iotbt_power,
     iotbt_zone_power,
     parse_state,
     probe_frames,
+    swap_hue,
 )
 
 FIXTURES = json.loads(
@@ -736,3 +740,61 @@ def test_led_version_10_still_needs_a_plausible_frame_on_unknown_products() -> N
     classified = classify_packet(bytes(plausible))
     assert classified is not None
     assert classified[0].codec == "iotbt-ea81"
+def test_color_swap_mirrors_the_hue_in_both_directions() -> None:
+    """A channel swap is a mirror in hue space, and a mirror is its own inverse."""
+    # Red and green trade places; the two hues with R == G stay put.
+    assert swap_hue(0, "rg") == 120
+    assert swap_hue(120, "rg") == 0
+    assert swap_hue(60, "rg") == 60  # yellow
+    assert swap_hue(240, "rg") == 240  # blue
+    # Being a mirror, it undoes itself - which is why one transform serves both
+    # the encoders and the decoder.
+    assert swap_hue(swap_hue(200, "rg"), "rg") == 200
+
+    assert swap_hue(120, "gb") == 240
+    assert swap_hue(0, "gb") == 0  # red
+    assert swap_hue(180, "gb") == 180  # cyan
+
+    assert swap_hue(0, "rb") == 240
+    assert swap_hue(120, "rb") == 120  # green
+    assert swap_hue(300, "rb") == 300  # magenta
+
+    # The default, and anything unknown, is a plain passthrough.
+    assert swap_hue(0) == 0
+    assert swap_hue(0, "none") == 0
+    assert swap_hue(0, "nonsense") == 0
+
+
+def test_color_swap_is_per_call_and_reaches_every_encoder() -> None:
+    """The swap travels as a keyword, so two lights can be wired differently."""
+    red = (255, 0, 0)
+    green = (0, 255, 0)
+    builders = [
+        lambda swap: iotbt_e1_segment_rgb(*red, 100, segment_count=2, swap=swap),
+        lambda swap: iotbt_e1_segments([red, red], 100, swap=swap),
+        lambda swap: iotbt_e1_animation(1, [red], swap=swap),
+        lambda swap: iotbt_e1_pixels([red] * 4, swap=swap),
+    ]
+    for build in builders:
+        assert build("rg") != build("none")
+        # The default is untouched, so lights without the option are unaffected.
+        assert build("none") == build("nonsense")
+
+    # Asking for red on a strip whose red and green are swapped builds exactly the
+    # frame that asks a normally wired strip for green.
+    assert iotbt_e1_segments([red, red], 100, swap="rg") == iotbt_e1_segments(
+        [green, green], 100
+    )
+
+
+def test_color_swap_mirrors_the_hue_back_when_reading_state() -> None:
+    """Read-back undoes the swap, so the light reports the color that was asked for."""
+    plain = parse_state(IOTBT_BLUE)
+    assert plain is not None and plain.rgb == (0, 0, 255)
+
+    # Blue is one of the two hues an rg swap leaves alone, so it reads back unchanged;
+    # a gb swap moves it to green, the same distance the encoder moved it the other way.
+    assert parse_state(IOTBT_BLUE, "rg") == plain
+    mirrored = parse_state(IOTBT_BLUE, "gb")
+    assert mirrored is not None and mirrored.rgb == (0, 255, 0)
+

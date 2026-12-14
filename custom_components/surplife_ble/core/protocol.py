@@ -5,6 +5,7 @@ from __future__ import annotations
 import colorsys
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Final
 
 from . import curtain_c2
 from .framing import candidate_payloads, checksum_valid, with_checksum, wrap_magichome
@@ -60,6 +61,31 @@ IOTBT_KNOWN_MODES = (
 IOTBT_STATE_LED_VERSIONS = (0x07, 0x09, 0x0A)
 IOTBT_POS_SUB_MODE = 8
 IOTBT_ANIMATION_MODELS = range(1, 103)
+
+# Swapped color channels on the strip itself.
+#
+# Some strings are wired GRB (or with green/blue, or red/blue, swapped) while their
+# controller assumes RGB, so red comes out green. Only a hue ever goes over BLE -
+# never individual channels - so the correction belongs in hue space, where a channel
+# swap is a mirror about the two hues the swap leaves alone:
+#
+#   "rg"  red/green swapped: yellow 60 and blue 240 stay put   -> 120 - h
+#   "gb"  green/blue swapped: red 0 and cyan 180 stay put      -> 360 - h
+#   "rb"  red/blue swapped: green 120 and magenta 300 stay put -> 240 - h
+#
+# A mirror is its own inverse, so the same transform corrects what is sent and what is
+# read back. It is applied at the three points where a hue enters or leaves a frame,
+# which covers single colors, segments, presets, animations and the app scenes. The
+# value travels as a keyword from the client, so every lamp carries its own, the way
+# a curtain carries its color calibration.
+COLOR_SWAPS: Final = {"none": None, "rg": 120, "gb": 360, "rb": 240}
+NO_COLOR_SWAP: Final = "none"
+
+
+def swap_hue(hue: int, swap: str = NO_COLOR_SWAP) -> int:
+    """Mirror a hue (0-359) for a strip's channel swap. An unknown value does nothing."""
+    mirror = COLOR_SWAPS.get(swap)
+    return hue if mirror is None else (mirror - hue) % 360
 
 # IOTBT command prefixes (v2/v3 unified format).
 IOTBT_CMD_PREFIX = 0x3B
@@ -300,8 +326,11 @@ def _iotbt_segment_mode(state: bytes, animating: bool, is_white_mode: bool) -> s
     return "unknown"
 
 
-def parse_state(packet: bytes) -> LightState | None:
-    """Normalize a supported state response."""
+def parse_state(packet: bytes, swap: str = NO_COLOR_SWAP) -> LightState | None:
+    """Normalize a supported state response.
+
+    ``swap`` is the strip's channel swap; it is mirrored back out of the hue.
+    """
     classified = classify_packet(packet)
     if classified is None:
         return None
@@ -339,7 +368,7 @@ def parse_state(packet: bytes) -> LightState | None:
             )
         if resolution.codec == "iotbt-ea81":
             packed_hs = state[IOTBT_POS_HUE] << 8 | state[IOTBT_POS_SATURATION]
-            hue = clamp(packed_hs >> 7, 0, 359) / 360
+            hue = swap_hue(clamp(packed_hs >> 7, 0, 359), swap) / 360
             saturation = clamp(packed_hs & 0x7F, 0, 100) / 100
             value = clamp(state[IOTBT_POS_BRIGHTNESS], 0, 100) / 100
             red_f, green_f, blue_f = colorsys.hsv_to_rgb(hue, saturation, value)
@@ -695,6 +724,7 @@ def iotbt_e1_segment_rgb(
     brightness: int,
     *,
     segment_count: int = IOTBT_SEGMENT_COUNT,
+    swap: str = NO_COLOR_SWAP,
 ) -> bytes:
     """Build the verified E1 03 app-style segment color command.
 
@@ -715,22 +745,24 @@ def iotbt_e1_segment_rgb(
     """
     if not 1 <= segment_count <= 255:
         raise ValueError("segment_count must be between 1 and 255")
-    return iotbt_e1_segments([(red, green, blue)] * segment_count, brightness)
+    return iotbt_e1_segments([(red, green, blue)] * segment_count, brightness, swap=swap)
 
 
-def _e1_record(rgb: Sequence[int], brightness: int) -> bytes:
+def _e1_record(rgb: Sequence[int], brightness: int, *, swap: str = NO_COLOR_SWAP) -> bytes:
     red, green, blue = rgb
     h, s, _v = colorsys.rgb_to_hsv(
         clamp(red, 0, 255) / 255,
         clamp(green, 0, 255) / 255,
         clamp(blue, 0, 255) / 255,
     )
-    return _e1_hsv_record(round(h * 360) % 360, round(s * 100), brightness)
+    return _e1_hsv_record(round(h * 360) % 360, round(s * 100), brightness, swap=swap)
 
 
-def _e1_hsv_record(hue: int, saturation: int, value: int) -> bytes:
+def _e1_hsv_record(
+    hue: int, saturation: int, value: int, *, swap: str = NO_COLOR_SWAP
+) -> bytes:
     """An E1 ``A1 <hs hi> <hs lo> <value>`` record (hue 0-359, the rest 0-100)."""
-    packed_hs = clamp(hue, 0, 359) << 7 | clamp(saturation, 0, 100)
+    packed_hs = swap_hue(clamp(hue, 0, 359), swap) << 7 | clamp(saturation, 0, 100)
     return bytes(
         (
             IOTBT_CMD_E1_SEGMENT_RECORD,
@@ -744,6 +776,8 @@ def _e1_hsv_record(hue: int, saturation: int, value: int) -> bytes:
 def iotbt_e1_segments(
     colors: Sequence[Sequence[int]],
     brightness: int | Sequence[int],
+    *,
+    swap: str = NO_COLOR_SWAP,
 ) -> bytes:
     """Build an E1 03 frame with one color per segment.
 
@@ -776,7 +810,7 @@ def iotbt_e1_segments(
         )
     )
     return header + b"".join(
-        _e1_record(rgb, level) for rgb, level in zip(colors, levels, strict=True)
+        _e1_record(rgb, level, swap=swap) for rgb, level in zip(colors, levels, strict=True)
     )
 
 
@@ -860,12 +894,12 @@ def frame_for_transport(
     raise ValueError(f"unsupported transport: {transport}")
 
 
-def _e1_color_record(rgb: Sequence[int]) -> bytes:
+def _e1_color_record(rgb: Sequence[int], *, swap: str = NO_COLOR_SWAP) -> bytes:
     """An E1 color record whose value byte comes from the color's peak channel."""
     if len(rgb) != 3:
         raise ValueError("each color must be an (r, g, b) triple")
     peak = max(clamp(part, 0, 255) for part in rgb)
-    return _e1_record(rgb, round(peak * 100 / 255))
+    return _e1_record(rgb, round(peak * 100 / 255), swap=swap)
 
 
 def iotbt_e1_animation(
@@ -879,6 +913,7 @@ def iotbt_e1_animation(
     direction: int = 1,
     model_expand: int = 0,
     hsv: Sequence[Sequence[int]] | None = None,
+    swap: str = NO_COLOR_SWAP,
 ) -> bytes:
     """Build the app's E1 01 symphony animation command.
 
@@ -899,11 +934,11 @@ def iotbt_e1_animation(
             raise ValueError(f"an animation needs 1-{IOTBT_ANIMATION_MAX_COLORS} colors")
         if any(len(record) != 3 for record in hsv):
             raise ValueError("each hsv record must be (hue, saturation, value)")
-        records = [_e1_hsv_record(*record) for record in hsv]
+        records = [_e1_hsv_record(*record, swap=swap) for record in hsv]
     elif not 1 <= len(colors) <= IOTBT_ANIMATION_MAX_COLORS:
         raise ValueError(f"an animation needs 1-{IOTBT_ANIMATION_MAX_COLORS} colors")
     else:
-        records = [_e1_color_record(rgb) for rgb in colors]
+        records = [_e1_color_record(rgb, swap=swap) for rgb in colors]
     header = bytes(
         (
             IOTBT_CMD_E1_PREFIX,
@@ -920,19 +955,19 @@ def iotbt_e1_animation(
     )
     return (
         header
-        + _e1_color_record(background)
+        + _e1_color_record(background, swap=swap)
         + bytes((len(records),))
         + b"".join(records)
     )
 
 
-def _pixel_record(rgb: Sequence[int], level: int) -> bytes:
+def _pixel_record(rgb: Sequence[int], level: int, *, swap: str = NO_COLOR_SWAP) -> bytes:
     """An E1 04 point: ``00 <hue/2> <saturation> <value> 64``; ``level`` scales the value."""
     if len(rgb) != 3:
         raise ValueError("each point color must be an (r, g, b) triple")
     red, green, blue = (clamp(part, 0, 255) for part in rgb)
     h, s, v = colorsys.rgb_to_hsv(red / 255, green / 255, blue / 255)
-    hue = round(h * 360) % 360
+    hue = swap_hue(round(h * 360) % 360, swap)
     value = round(v * clamp(level, 0, 100))
     return bytes((0x00, hue // 2, round(s * 100) if value else 0, value, 0x64))
 
@@ -946,6 +981,7 @@ def iotbt_e1_pixels(
     speed: int = 50,
     brightness: int = 100,
     preview: bool = False,
+    swap: str = NO_COLOR_SWAP,
 ) -> bytes:
     """Build the app's E1 04 "Scribble" frame: one color per LED point.
 
@@ -977,7 +1013,7 @@ def iotbt_e1_pixels(
             count,
         )
     )
-    return header + b"".join(_pixel_record(rgb, brightness) for rgb in colors)
+    return header + b"".join(_pixel_record(rgb, brightness, swap=swap) for rgb in colors)
 
 
 def iotbt_e1_playlist(steps: Sequence[tuple[bytes, int]]) -> bytes:

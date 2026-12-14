@@ -36,6 +36,7 @@ from .protocol import (
     IOTBT_COMMAND_FAMILY,
     IOTBT_PIXEL_POINTS,
     IOTBT_SEGMENT_COUNT,
+    NO_COLOR_SWAP,
     SYMPHONY_CONFIG_QUERY,
     ProbeFrame,
     byte_to_percent,
@@ -143,6 +144,10 @@ class LightClient:
         self._curtain_percent: int | None = None
         # Color calibration for curtain colors and uploads (identity: no change).
         self.curtain_calibration: ColorCalibration = IDENTITY
+        # The strip's channel swap, for strings wired GRB (or with green/blue or
+        # red/blue swapped) whose controller assumes RGB. Per lamp, like the
+        # curtain calibration above.
+        self.color_swap: str = NO_COLOR_SWAP
         # Called with every complete notification packet, so a caller can pick up
         # state the lamp sends on its own (a remote, the app, a power cycle).
         self.packet_listener: Callable[[bytes], None] | None = None
@@ -516,14 +521,14 @@ class LightClient:
             if classified:
                 resolution, _inner, framing = classified
                 resolution.notes.append(f"Response interpretation: {framing}")
-                return resolution, parse_state(packet)
+                return resolution, parse_state(packet, self.color_swap)
         if allow_reads:
             for _characteristic, packet in await self._read_candidates():
                 classified = classify_packet(packet)
                 if classified:
                     resolution, _inner, framing = classified
                     resolution.notes.append(f"Read interpretation: {framing}")
-                    return resolution, parse_state(packet)
+                    return resolution, parse_state(packet, self.color_swap)
         return None
 
     async def probe(
@@ -691,7 +696,7 @@ class LightClient:
         classified = classify_packet(packet)
         if classified is None or classified[0].codec != self.resolution.codec:
             return None
-        state = parse_state(packet)
+        state = parse_state(packet, self.color_swap)
         if state is None:
             return None
         self._reconcile_animation(state)
@@ -879,7 +884,7 @@ class LightClient:
         )
         self._flush_notifications()
         await self._send_inner(
-            iotbt_e1_segments(stretched, brightness),
+            iotbt_e1_segments(stretched, brightness, swap=self.color_swap),
             probe.transport,
             note="set segments e1 03",
             command_family=IOTBT_COMMAND_FAMILY,
@@ -928,6 +933,7 @@ class LightClient:
             direction=command.direction,
             model_expand=command.model_expand,
             hsv=command.hsv,
+            swap=self.color_swap,
         )
         self._flush_notifications()
         await self._send_inner(
@@ -1012,6 +1018,7 @@ class LightClient:
                 density=command.density,
                 speed=command.speed,
                 brightness=brightness,
+                swap=self.color_swap,
             ),
             probe.transport,
             note=f"set pixels e1 04 mode {command.mode}",
@@ -1044,6 +1051,7 @@ class LightClient:
                         direction=command.direction,
                         model_expand=command.model_expand,
                         hsv=command.hsv,
+                        swap=self.color_swap,
                     ),
                     seconds,
                 )
@@ -1092,7 +1100,12 @@ class LightClient:
             return
         elif resolution.codec == "iotbt-ea81":
             payload = iotbt_e1_segment_rgb(
-                red, green, blue, brightness, segment_count=self.segment_count
+                red,
+                green,
+                blue,
+                brightness,
+                segment_count=self.segment_count,
+                swap=self.color_swap,
             )
             expected_brightness = round(brightness * 255 / 100)
             self._segments = None
